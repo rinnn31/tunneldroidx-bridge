@@ -14,6 +14,10 @@ type Config struct {
 	TCPIPStartAddr string `json:"tcpip_start_address"`
 	TCPIPEndAddr   string `json:"tcpip_end_address"`
 	TCPIPPort      string `json:"tcpip_port"`
+
+	DeviceID string `json:"device_id"`
+
+	DebugMode bool `json:"debug_mode"`
 }
 
 const (
@@ -50,4 +54,17 @@ func SaveConfig(config *Config) error {
 	}
 
 	return nil
+}
+
+func DefaultConfig() *Config {
+	return &Config{
+		RelayBindAddr:  "",
+		HubServerAddr:  "",
+		ConnectionMode: "usb",
+		TCPIPStartAddr: "",
+		TCPIPEndAddr:   "",
+		TCPIPPort:      "",
+		DeviceID:       "",
+		DebugMode:      false,
+	}
 }

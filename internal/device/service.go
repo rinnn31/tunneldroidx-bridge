@@ -507,6 +507,8 @@ func (ds *DeviceService) RequestDeviceConnection(serial string) (io.ReadWriteClo
 		state.curConn = conn
 		state.Busy = true
 
+		go ds.notifyDeviceStateChanged(serial, state)
+
 		return conn, nil
 	case ConnectionTypeTCPIP:
 		conn, err := net.DialTimeout("tcp", state.dev.ConnectionAddress, 5*time.Second)
@@ -521,6 +523,8 @@ func (ds *DeviceService) RequestDeviceConnection(serial string) (io.ReadWriteClo
 
 		state.curConn = conn
 		state.Busy = true
+
+		go ds.notifyDeviceStateChanged(serial, state)
 
 		return conn, nil
 	default:
@@ -546,6 +550,8 @@ func (ds *DeviceService) ReleaseDeviceConnection(serial string) error {
 			state.curConn = nil
 		}
 		state.Busy = false
+
+		go ds.notifyDeviceStateChanged(serial, state)
 	}
 
 	return nil

@@ -15,13 +15,15 @@ type CustomFormatHandler struct {
 	opts   slog.HandlerOptions
 	writer io.Writer
 	mu     *sync.Mutex
+	onLog  func(line string)
 }
 
-func NewCustomFormatHandler(w io.Writer, opts slog.HandlerOptions) *CustomFormatHandler {
+func NewCustomFormatHandler(w io.Writer, opts slog.HandlerOptions, onLog func(line string)) *CustomFormatHandler {
 	return &CustomFormatHandler{
 		opts:   opts,
 		writer: w,
 		mu:     &sync.Mutex{},
+		onLog:  onLog,
 	}
 }
 
@@ -41,6 +43,11 @@ func (h *CustomFormatHandler) Handle(_ context.Context, r slog.Record) error {
 
 	line := fmt.Sprintf("[%s][%s] %s\n", timeStr, r.Level.String(), r.Message)
 	_, err := h.writer.Write([]byte(line))
+
+	if h.onLog != nil {
+		h.onLog(line)
+	}
+
 	return err
 }
 
@@ -56,7 +63,7 @@ func (h *CustomFormatHandler) WithGroup(name string) slog.Handler {
 	}
 }
 
-func InitSlogLogger(logDir string, level slog.Level) (func(), error) {
+func InitSlogLogger(level slog.Level, logDir string, onLog func(line string)) (func(), error) {
 	if err := os.MkdirAll(logDir, 0755); err != nil {
 		return nil, err
 	}
@@ -69,7 +76,7 @@ func InitSlogLogger(logDir string, level slog.Level) (func(), error) {
 	}
 
 	multi := io.MultiWriter(os.Stdout, file)
-	handler := NewCustomFormatHandler(multi, slog.HandlerOptions{Level: level})
+	handler := NewCustomFormatHandler(multi, slog.HandlerOptions{Level: level}, onLog)
 	slog.SetDefault(slog.New(handler))
 
 	return func() {
