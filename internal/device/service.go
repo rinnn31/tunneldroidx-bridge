@@ -19,19 +19,24 @@ type SessionTokenExpiredCallback func(serial string)
 type DeviceSessionUpdatedCallback func(serial string, session *DeviceSession)
 
 type ConnectionType string
+type Status string
 
 const (
 	ConnectionTypeUSB   ConnectionType = "USB"
 	ConnectionTypeTCPIP ConnectionType = "TCP/IP"
+
+	OfflineStatus Status = "offline"
+	OnlineStatus  Status = "online"
+	BusyStatus    Status = "busy"
 )
 
 type DeviceInfo struct {
-	SerialNumber      string
-	AndroidVersion    string
-	DeviceModel       string
-	DeviceName        string
-	ConnectionType    ConnectionType
-	ConnectionAddress string
+	SerialNumber      string         `json:"serialNumber"`
+	AndroidVersion    string         `json:"androidVersion"`
+	DeviceModel       string         `json:"deviceModel"`
+	DeviceName        string         `json:"deviceName"`
+	ConnectionType    ConnectionType `json:"connectionType"`
+	ConnectionAddress string         `json:"connectionAddress"`
 }
 
 type DeviceSession struct {
@@ -43,8 +48,7 @@ type DeviceState struct {
 	mu      sync.RWMutex
 	dev     *DeviceInfo
 	curConn io.ReadWriteCloser
-	Online  bool
-	Busy    bool
+	Status  Status
 }
 
 type DeviceService struct {
@@ -122,7 +126,7 @@ func (ds *DeviceService) StartService(managedDevices []*DeviceInfo) {
 
 	for _, device := range managedDevices {
 		ds.managedDevices[device.SerialNumber] = device
-		ds.deviceStates[device.SerialNumber] = &DeviceState{Online: true, Busy: false, dev: device}
+		ds.deviceStates[device.SerialNumber] = &DeviceState{Status: OnlineStatus, dev: device}
 	}
 	ds.mu.Unlock()
 
@@ -164,17 +168,16 @@ func (ds *DeviceService) healthCheckLoop() {
 					}
 
 					devState.mu.RLock()
-					isBusy := devState.Busy
 					connType := devState.dev.ConnectionType
 					connAddr := devState.dev.ConnectionAddress
 					serial := devState.dev.SerialNumber
 					devState.mu.RUnlock()
 
-					if isBusy {
+					if devState.Status == BusyStatus {
 						return
 					}
 
-					isOnline := false
+					status := OfflineStatus
 
 					switch connType {
 					case ConnectionTypeUSB:
@@ -191,7 +194,7 @@ func (ds *DeviceService) healthCheckLoop() {
 							slog.Warn("Failed to create ADB connection for health check", "serial", serial, "error", err)
 							break
 						}
-						isOnline = true
+						status = OnlineStatus
 
 					case ConnectionTypeTCPIP:
 						tcpConn, err := net.DialTimeout("tcp", connAddr, 2*time.Second)
@@ -207,20 +210,19 @@ func (ds *DeviceService) healthCheckLoop() {
 							slog.Warn("Failed to create ADB connection for health check", "serial", serial, "error", err)
 							break
 						}
-						isOnline = true
+						status = OnlineStatus
 
 					default:
 						slog.Warn("Unsupported connection type for health check", "serial", serial, "type", connType)
 					}
 
-					// Cập nhật lại state an toàn
 					devState.mu.Lock()
-					stateChanged := (devState.Online != isOnline)
-					devState.Online = isOnline
+					stateChanged := (devState.Status != status)
+					devState.Status = status
 					devState.mu.Unlock()
 
 					if stateChanged {
-						slog.Info("Device online status changed", "serial", serial, "online", isOnline)
+						slog.Info("Device status changed", "serial", serial, "status", status)
 						go ds.notifyDeviceStateChanged(serial, devState)
 					}
 				},
@@ -490,10 +492,10 @@ func (ds *DeviceService) RequestDeviceConnection(serial string) (io.ReadWriteClo
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	if state.Busy {
+	if state.Status == BusyStatus {
 		return nil, fmt.Errorf("device with serial %s is currently busy", serial)
 	}
-	if !state.Online {
+	if state.Status == OfflineStatus {
 		return nil, fmt.Errorf("device with serial %s is currently offline", serial)
 	}
 
@@ -505,7 +507,7 @@ func (ds *DeviceService) RequestDeviceConnection(serial string) (io.ReadWriteClo
 		}
 
 		state.curConn = conn
-		state.Busy = true
+		state.Status = BusyStatus
 
 		go ds.notifyDeviceStateChanged(serial, state)
 
@@ -522,7 +524,7 @@ func (ds *DeviceService) RequestDeviceConnection(serial string) (io.ReadWriteClo
 		}
 
 		state.curConn = conn
-		state.Busy = true
+		state.Status = BusyStatus
 
 		go ds.notifyDeviceStateChanged(serial, state)
 
@@ -544,12 +546,12 @@ func (ds *DeviceService) ReleaseDeviceConnection(serial string) error {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	if state.Busy {
+	if state.Status == BusyStatus {
 		if state.curConn != nil {
 			_ = state.curConn.Close()
 			state.curConn = nil
 		}
-		state.Busy = false
+		state.Status = OnlineStatus
 
 		go ds.notifyDeviceStateChanged(serial, state)
 	}

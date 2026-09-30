@@ -7,17 +7,17 @@ import (
 )
 
 type Config struct {
-	RelayBindAddr string `json:"relay_address"`
-	HubServerAddr string `json:"hub_address"`
+	RelayBindHost string `json:"relayHost"`
+	RelayBindPort uint16 `json:"relayPort"`
+	HubServerHost string `json:"hubHost"`
+	HubServerPort uint16 `json:"hubPort"`
 
-	ConnectionMode string `json:"connection_mode"`
-	TCPIPStartAddr string `json:"tcpip_start_address"`
-	TCPIPEndAddr   string `json:"tcpip_end_address"`
-	TCPIPPort      string `json:"tcpip_port"`
+	ConnectionMode string `json:"connectionMode"`
+	TCPIPStartAddr string `json:"tcpipStartAddress"`
+	TCPIPEndAddr   string `json:"tcpipEndAddress"`
+	TCPIPPort      string `json:"tcpipPort"`
 
-	DeviceID string `json:"device_id"`
-
-	DebugMode bool `json:"debug_mode"`
+	DeviceID string `json:"deviceId"`
 }
 
 const (
@@ -58,13 +58,12 @@ func SaveConfig(config *Config) error {
 
 func DefaultConfig() *Config {
 	return &Config{
-		RelayBindAddr:  "",
-		HubServerAddr:  "",
+		RelayBindHost:  "",
+		HubServerHost:  "",
 		ConnectionMode: "usb",
 		TCPIPStartAddr: "",
 		TCPIPEndAddr:   "",
 		TCPIPPort:      "",
 		DeviceID:       "",
-		DebugMode:      false,
 	}
 }

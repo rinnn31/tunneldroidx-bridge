@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"strconv"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,11 +27,10 @@ const (
 )
 
 type ExposedDeviceState struct {
-	SerialNumber string `json:"serial_number"`
-	Online       bool   `json:"online"`
-	Busy         bool   `json:"busy"`
-	SessionToken string `json:"session_token"`
-	TokenExpiry  string `json:"token_expiry"`
+	SerialNumber string `json:"serialNumber"`
+	Status       string `json:"status"`
+	SessionToken string `json:"sessionToken"`
+	TokenExpiry  string `json:"tokenExpiry"`
 }
 
 type App struct {
@@ -56,7 +55,6 @@ func NewApp() *App {
 
 func (a *App) Startup(ctx context.Context) {
 	a.ctx = ctx
-
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		slog.Warn("No existing config found, using defaults", "error", err)
@@ -65,7 +63,7 @@ func (a *App) Startup(ctx context.Context) {
 	a.cfg = cfg
 
 	var level slog.Level = slog.LevelInfo
-	if cfg.DebugMode {
+	if len(os.Args) > 1 && os.Args[1] == "--debug" {
 		level = slog.LevelDebug
 	}
 	logger.InitSlogLogger(level, "logs", func(line string) {
@@ -80,8 +78,7 @@ func (a *App) Startup(ctx context.Context) {
 		if agentStatus == AgentStatusConnected {
 			runtime.EventsEmit(a.ctx, "device:state_changed", ExposedDeviceState{
 				SerialNumber: serial,
-				Online:       state.Online,
-				Busy:         state.Busy,
+				Status:       string(state.Status),
 			})
 		}
 	})
@@ -117,7 +114,6 @@ func (a *App) SaveConfig(cfg config.Config) bool {
 		return false
 	}
 	a.cfg = &cfg
-	slog.Info("Config saved")
 	return true
 }
 
@@ -146,38 +142,44 @@ func (a *App) ScanTCP(startAddr, endAddr, port string) []*device.DeviceInfo {
 	return devices
 }
 
-func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInfo) error {
+func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInfo) bool {
 	status, _ := a.agentStatus.Load().(string)
 	if status == AgentStatusConnected || status == AgentStatusConnecting {
-		return fmt.Errorf("Chương trình đang chạy, vui lòng dừng trước khi khởi động lại")
+		slog.Warn("Worker is already running, please stop it first")
+		return false
+
 	}
 	if len(selectedDevices) == 0 {
-		return fmt.Errorf("Vui lòng chọn ít nhất một thiết bị để ")
+		slog.Warn("No devices selected for management, please select at least one device")
+		return false
 	}
 	if cfg.DeviceID == "" {
-		return fmt.Errorf("Vui lòng nhập Device ID")
+		slog.Warn("Device ID is empty, please provide a valid device ID")
+		return false
 	}
 
 	a.setAgentStatus(AgentStatusConnecting)
 
 	a.deviceService.StartService(selectedDevices)
 
-	relayHost, relayPort, err := splitHostPort(cfg.RelayBindAddr)
-	if err != nil {
+	if cfg.RelayBindHost == "" || cfg.RelayBindPort <= 0 {
 		a.setAgentStatus(AgentStatusIdle)
-		return fmt.Errorf("Địa chỉ relay server không hợp lệ: %w", err)
-	}
-	if err := a.tunnelServer.Start(relayHost, relayPort); err != nil {
-		a.setAgentStatus(AgentStatusIdle)
-		slog.Error("Failed to start tunnel server", "error", err)
-		return fmt.Errorf("khởi động tunnel server thất bại")
+		slog.Error("Invalid relay bind address or port", "host", cfg.RelayBindHost, "port", cfg.RelayBindPort)
+		return false
 	}
 
-	hubHost, hubPort, err := splitHostPort(cfg.HubServerAddr)
-	if err != nil {
+	if err := a.tunnelServer.Start(cfg.RelayBindHost, cfg.RelayBindPort); err != nil {
+		a.setAgentStatus(AgentStatusIdle)
+		slog.Error("Failed to start tunnel server", "error", err)
+		return false
+	}
+
+	if cfg.HubServerHost == "" || cfg.HubServerPort <= 0 {
 		a.setAgentStatus(AgentStatusIdle)
 		_ = a.tunnelServer.Stop()
-		return fmt.Errorf("Địa chỉ hub server không hợp lệ")
+
+		slog.Warn("Invalid hub server address or port", "host", cfg.HubServerHost, "port", cfg.HubServerPort)
+		return false
 	}
 
 	a.agent = agent.NewAgent(a.deviceService, cfg.DeviceID)
@@ -189,16 +191,16 @@ func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInf
 		a.setAgentStatus(AgentStatusDisconnected)
 	})
 
-	if err := a.agent.Start(hubHost, hubPort); err != nil {
+	if err := a.agent.Start(cfg.HubServerHost, cfg.HubServerPort); err != nil {
 		a.setAgentStatus(AgentStatusIdle)
 		_ = a.tunnelServer.Stop()
 
-		slog.Error("Failed to start hub agent", "error", err)
-		return fmt.Errorf("Khởi động hub agent thất bại: %w", err)
+		slog.Error(err.Error())
+		return false
 	}
 
-	slog.Info("Worker started", "devices", len(selectedDevices), "device_id", cfg.DeviceID, "relay", cfg.RelayBindAddr, "hub", cfg.HubServerAddr)
-	return nil
+	slog.Info("Worker started", "devices", len(selectedDevices), "device_id", cfg.DeviceID, "relay", fmt.Sprintf("%s:%d", cfg.RelayBindHost, cfg.RelayBindPort), "hub", fmt.Sprintf("%s:%d", cfg.HubServerHost, cfg.HubServerPort))
+	return true
 }
 
 func (a *App) StopWorker() error {
@@ -238,16 +240,4 @@ func (a *App) setAgentStatus(status string) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "agent:status", status)
 	}
-}
-
-func splitHostPort(addr string) (string, uint16, error) {
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "", 0, err
-	}
-	p, err := strconv.ParseUint(portStr, 10, 16)
-	if err != nil {
-		return "", 0, fmt.Errorf("invalid port %q: %w", portStr, err)
-	}
-	return host, uint16(p), nil
 }

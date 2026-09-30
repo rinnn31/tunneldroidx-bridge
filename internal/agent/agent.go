@@ -78,8 +78,7 @@ func (a *Agent) Start(host string, port uint16) error {
 	go a.reconnectLoop()
 
 	if err := a.connect(); err != nil {
-		slog.Warn("Failed to connect to hub on startup, will retry in background", "error", err)
-		a.triggerReconnect()
+		return fmt.Errorf("failed to connect to hub server: %v", err)
 	}
 
 	return nil
