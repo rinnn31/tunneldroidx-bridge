@@ -11,7 +11,7 @@
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "primeicons": "^8.0.0",
-    "primereact": "^11.1.0",
+    "primereact": "^10.9.9",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
