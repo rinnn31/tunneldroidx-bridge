@@ -22,15 +22,17 @@ import (
 const (
 	AgentStatusIdle         = "idle"
 	AgentStatusConnecting   = "connecting"
+	AgentStatusPending      = "pending"
 	AgentStatusConnected    = "connected"
+	AgentStatusRejected     = "rejected"
 	AgentStatusDisconnected = "disconnected"
 )
 
 type ExposedDeviceState struct {
-	SerialNumber string `json:"serialNumber"`
-	Status       string `json:"status"`
-	SessionToken string `json:"sessionToken"`
-	TokenExpiry  string `json:"tokenExpiry"`
+	SerialNumber string  `json:"serialNumber"`
+	Status       *string `json:"status,omitempty"`
+	SessionToken *string `json:"sessionToken,omitempty"`
+	TokenExpiry  *string `json:"tokenExpiry,omitempty"`
 }
 
 type App struct {
@@ -66,29 +68,38 @@ func (a *App) Startup(ctx context.Context) {
 	if len(os.Args) > 1 && os.Args[1] == "--debug" {
 		level = slog.LevelDebug
 	}
-	logger.InitSlogLogger(level, "logs", func(line string) {
+	closeLogger, err := logger.InitSlogLogger(level, "logs", func(line string) {
 		runtime.EventsEmit(a.ctx, "log:new", line)
 	})
+	if err == nil {
+		a.closeLogger = closeLogger
+	}
 
 	a.deviceService = device.NewDeviceService()
 	a.tunnelServer = tunnel.NewTunnelServer(a.deviceService)
 
-	a.deviceService.RegisterDeviceStateChangedCallback(func(serial string, state *device.DeviceState) {
+	a.deviceService.RegisterDeviceStateChangedCallback(func(serial string, status device.Status) {
 		agentStatus, _ := a.agentStatus.Load().(string)
-		if agentStatus == AgentStatusConnected {
+		if agentStatus != AgentStatusIdle {
+			s := string(status)
 			runtime.EventsEmit(a.ctx, "device:state_changed", ExposedDeviceState{
 				SerialNumber: serial,
-				Status:       string(state.Status),
+				Status:       &s,
 			})
 		}
 	})
 	a.deviceService.RegisterDeviceSessionUpdateCallback(func(serial string, session *device.DeviceSession) {
 		agentStatus, _ := a.agentStatus.Load().(string)
-		if agentStatus == AgentStatusConnected {
+		if agentStatus != AgentStatusIdle {
+			token := session.SessionToken
+			var expiry string
+			if !session.TokenExpiry.IsZero() && token != "" {
+				expiry = session.TokenExpiry.Format("2006-01-02 15:04:05")
+			}
 			runtime.EventsEmit(a.ctx, "device:state_changed", ExposedDeviceState{
 				SerialNumber: serial,
-				SessionToken: session.SessionToken,
-				TokenExpiry:  session.TokenExpiry.Format("2006-01-02 15:04:05"),
+				SessionToken: &token,
+				TokenExpiry:  &expiry,
 			})
 		}
 	})
@@ -98,13 +109,17 @@ func (a *App) Startup(ctx context.Context) {
 
 func (a *App) Shutdown(ctx context.Context) {
 	_ = a.StopWorker()
+	if a.deviceService != nil {
+		a.deviceService.Close()
+	}
 	if a.closeLogger != nil {
 		a.closeLogger()
 	}
 }
 
-/* Exposed methods for frontend */
 func (a *App) GetConfig() config.Config {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return *a.cfg
 }
 
@@ -113,7 +128,9 @@ func (a *App) SaveConfig(cfg config.Config) bool {
 		slog.Error("Failed to save config", "error", err)
 		return false
 	}
+	a.mu.Lock()
 	a.cfg = &cfg
+	a.mu.Unlock()
 	return true
 }
 
@@ -144,10 +161,9 @@ func (a *App) ScanTCP(startAddr, endAddr, port string) []*device.DeviceInfo {
 
 func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInfo) bool {
 	status, _ := a.agentStatus.Load().(string)
-	if status == AgentStatusConnected || status == AgentStatusConnecting {
+	if status == AgentStatusConnected || status == AgentStatusConnecting || status == AgentStatusPending {
 		slog.Warn("Worker is already running, please stop it first")
 		return false
-
 	}
 	if len(selectedDevices) == 0 {
 		slog.Warn("No devices selected for management, please select at least one device")
@@ -158,33 +174,43 @@ func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInf
 		return false
 	}
 
-	a.setAgentStatus(AgentStatusConnecting)
+	a.mu.Lock()
+	a.cfg = &cfg
+	a.mu.Unlock()
 
+	a.setAgentStatus(AgentStatusConnecting)
 	a.deviceService.StartService(selectedDevices)
 
 	if cfg.RelayBindHost == "" || cfg.RelayBindPort <= 0 {
+		a.deviceService.Stop()
 		a.setAgentStatus(AgentStatusIdle)
 		slog.Error("Invalid relay bind address or port", "host", cfg.RelayBindHost, "port", cfg.RelayBindPort)
 		return false
 	}
 
 	if err := a.tunnelServer.Start(cfg.RelayBindHost, cfg.RelayBindPort); err != nil {
+		a.deviceService.Stop()
 		a.setAgentStatus(AgentStatusIdle)
 		slog.Error("Failed to start tunnel server", "error", err)
 		return false
 	}
 
 	if cfg.HubServerHost == "" || cfg.HubServerPort <= 0 {
-		a.setAgentStatus(AgentStatusIdle)
 		_ = a.tunnelServer.Stop()
-
+		a.deviceService.Stop()
+		a.setAgentStatus(AgentStatusIdle)
 		slog.Warn("Invalid hub server address or port", "host", cfg.HubServerHost, "port", cfg.HubServerPort)
 		return false
 	}
 
-	a.agent = agent.NewAgent(a.deviceService, cfg.DeviceID)
-	a.agent.OnConnected(func() {
-		a.setAgentStatus(AgentStatusConnected)
+	a.agent = agent.NewAgent(a.deviceService, a.tunnelServer, agent.AgentConfig{
+		WorkerID:      cfg.DeviceID,
+		WorkerName:    cfg.WorkerName,
+		AdvertiseHost: cfg.AdvertiseHost,
+		RelayPort:     cfg.RelayBindPort,
+	})
+	a.agent.OnStatusChanged(func(newStatus string) {
+		a.setAgentStatus(newStatus)
 	})
 	a.agent.OnDisconnected(func(reason string) {
 		slog.Warn("Hub connection lost", "reason", reason)
@@ -192,14 +218,23 @@ func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInf
 	})
 
 	if err := a.agent.Start(cfg.HubServerHost, cfg.HubServerPort); err != nil {
-		a.setAgentStatus(AgentStatusIdle)
 		_ = a.tunnelServer.Stop()
-
+		a.deviceService.Stop()
+		currentStatus, _ := a.agentStatus.Load().(string)
+		if currentStatus != AgentStatusRejected {
+			a.setAgentStatus(AgentStatusIdle)
+		}
 		slog.Error(err.Error())
 		return false
 	}
 
-	slog.Info("Worker started", "devices", len(selectedDevices), "device_id", cfg.DeviceID, "relay", fmt.Sprintf("%s:%d", cfg.RelayBindHost, cfg.RelayBindPort), "hub", fmt.Sprintf("%s:%d", cfg.HubServerHost, cfg.HubServerPort))
+	slog.Info("Worker started",
+		"devices", len(selectedDevices),
+		"device_id", cfg.DeviceID,
+		"relay", fmt.Sprintf("%s:%d", cfg.RelayBindHost, cfg.RelayBindPort),
+		"advertise_host", cfg.AdvertiseHost,
+		"hub", fmt.Sprintf("%s:%d", cfg.HubServerHost, cfg.HubServerPort),
+	)
 	return true
 }
 

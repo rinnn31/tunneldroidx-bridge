@@ -14,8 +14,9 @@ import (
 	"tunnel-droid-x-worker/internal/pool"
 )
 
-type DeviceStateUpdatedCallback func(serial string, state *DeviceState)
+type DeviceStateUpdatedCallback func(serial string, status Status)
 type SessionTokenExpiredCallback func(serial string)
+type SessionTokenRevokedCallback func(serial string)
 type DeviceSessionUpdatedCallback func(serial string, session *DeviceSession)
 
 type ConnectionType string
@@ -39,6 +40,11 @@ type DeviceInfo struct {
 	ConnectionAddress string         `json:"connectionAddress"`
 }
 
+type ManagedDeviceSnapshot struct {
+	DeviceInfo
+	Status Status
+}
+
 type DeviceSession struct {
 	SessionToken string
 	TokenExpiry  time.Time
@@ -49,6 +55,26 @@ type DeviceState struct {
 	dev     *DeviceInfo
 	curConn io.ReadWriteCloser
 	Status  Status
+}
+
+type stateCallbackEntry struct {
+	id uint64
+	fn DeviceStateUpdatedCallback
+}
+
+type expiredCallbackEntry struct {
+	id uint64
+	fn SessionTokenExpiredCallback
+}
+
+type revokedCallbackEntry struct {
+	id uint64
+	fn SessionTokenRevokedCallback
+}
+
+type sessionCallbackEntry struct {
+	id uint64
+	fn DeviceSessionUpdatedCallback
 }
 
 type DeviceService struct {
@@ -64,10 +90,12 @@ type DeviceService struct {
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 
+	cbSeq                        atomic.Uint64
 	cbMutex                      sync.RWMutex
-	deviceStateChangedCallbacks  []DeviceStateUpdatedCallback
-	tokenExpiredCallbacks        []SessionTokenExpiredCallback
-	deviceSessionUpdateCallbacks []DeviceSessionUpdatedCallback
+	deviceStateChangedCallbacks  []stateCallbackEntry
+	tokenExpiredCallbacks        []expiredCallbackEntry
+	tokenRevokedCallbacks        []revokedCallbackEntry
+	deviceSessionUpdateCallbacks []sessionCallbackEntry
 }
 
 func NewDeviceService() *DeviceService {
@@ -81,9 +109,8 @@ func NewDeviceService() *DeviceService {
 
 func (ds *DeviceService) SetSessionToken(serial string, token string, expiry time.Time) error {
 	ds.mu.Lock()
-	defer ds.mu.Unlock()
-
 	if _, exists := ds.managedDevices[serial]; !exists {
+		ds.mu.Unlock()
 		return fmt.Errorf("device with serial %s is not managed", serial)
 	}
 
@@ -92,9 +119,85 @@ func (ds *DeviceService) SetSessionToken(serial string, token string, expiry tim
 		TokenExpiry:  expiry,
 	}
 	ds.deviceSessions[serial] = session
+	ds.mu.Unlock()
 
 	go ds.notifyDeviceSessionUpdated(serial, session)
 	return nil
+}
+
+func (ds *DeviceService) DeleteSessionToken(serial string) error {
+	ds.mu.Lock()
+	if _, exists := ds.managedDevices[serial]; !exists {
+		ds.mu.Unlock()
+		return fmt.Errorf("device with serial %s is not managed", serial)
+	}
+	_, hadToken := ds.deviceSessions[serial]
+	delete(ds.deviceSessions, serial)
+	ds.mu.Unlock()
+
+	if hadToken {
+		go ds.notifySessionTokenRevoked(serial)
+	}
+	go ds.notifyDeviceSessionUpdated(serial, &DeviceSession{})
+	return nil
+}
+
+// SyncSessionTokens replaces all in-memory tokens with the authoritative list from Hub.
+func (ds *DeviceService) SyncSessionTokens(tokens map[string]DeviceSession) {
+	now := time.Now()
+	type sessionChange struct {
+		serial  string
+		session *DeviceSession
+		revoked bool
+	}
+	var changes []sessionChange
+
+	ds.mu.Lock()
+	oldSessions := ds.deviceSessions
+	newSessions := make(map[string]*DeviceSession, len(tokens))
+
+	for serial, incoming := range tokens {
+		if _, managed := ds.managedDevices[serial]; !managed {
+			continue
+		}
+		if incoming.SessionToken == "" || (!incoming.TokenExpiry.IsZero() && now.After(incoming.TokenExpiry)) {
+			continue
+		}
+		cp := &DeviceSession{
+			SessionToken: incoming.SessionToken,
+			TokenExpiry:  incoming.TokenExpiry,
+		}
+		newSessions[serial] = cp
+
+		old, existed := oldSessions[serial]
+		if !existed || old.SessionToken != cp.SessionToken || !old.TokenExpiry.Equal(cp.TokenExpiry) {
+			changes = append(changes, sessionChange{
+				serial:  serial,
+				session: cp,
+				revoked: existed && old.SessionToken != "" && old.SessionToken != cp.SessionToken,
+			})
+		}
+	}
+
+	for serial, old := range oldSessions {
+		if _, kept := newSessions[serial]; !kept {
+			changes = append(changes, sessionChange{
+				serial:  serial,
+				session: &DeviceSession{},
+				revoked: old.SessionToken != "",
+			})
+		}
+	}
+
+	ds.deviceSessions = newSessions
+	ds.mu.Unlock()
+
+	for _, ch := range changes {
+		if ch.revoked {
+			go ds.notifySessionTokenRevoked(ch.serial)
+		}
+		go ds.notifyDeviceSessionUpdated(ch.serial, ch.session)
+	}
 }
 
 func (ds *DeviceService) GetSessionToken(serial string) (*DeviceSession, bool) {
@@ -168,12 +271,13 @@ func (ds *DeviceService) healthCheckLoop() {
 					}
 
 					devState.mu.RLock()
+					curStatus := devState.Status
 					connType := devState.dev.ConnectionType
 					connAddr := devState.dev.ConnectionAddress
 					serial := devState.dev.SerialNumber
 					devState.mu.RUnlock()
 
-					if devState.Status == BusyStatus {
+					if curStatus == BusyStatus {
 						return
 					}
 
@@ -181,7 +285,7 @@ func (ds *DeviceService) healthCheckLoop() {
 
 					switch connType {
 					case ConnectionTypeUSB:
-						usbConn, err := ds.usbManager.OpenDeviceConnection(connAddr, 2000) // For fast check, we must set a short timeout to avoid io blocking
+						usbConn, err := ds.usbManager.OpenDeviceConnection(connAddr, 2000)
 						if err != nil {
 							slog.Warn("Failed to open USB connection for health check", "serial", serial, "error", err)
 							break
@@ -204,7 +308,7 @@ func (ds *DeviceService) healthCheckLoop() {
 						}
 
 						ret, err := CreateADBConnect(tcpConn)
-						_ = tcpConn.Close() // Đóng ngay lập tức
+						_ = tcpConn.Close()
 
 						if err != nil || !ret.IsADB || ret.Status != StatusAuthorized {
 							slog.Warn("Failed to create ADB connection for health check", "serial", serial, "error", err)
@@ -217,13 +321,17 @@ func (ds *DeviceService) healthCheckLoop() {
 					}
 
 					devState.mu.Lock()
-					stateChanged := (devState.Status != status)
+					if devState.Status == BusyStatus {
+						devState.mu.Unlock()
+						return
+					}
+					stateChanged := devState.Status != status
 					devState.Status = status
 					devState.mu.Unlock()
 
 					if stateChanged {
 						slog.Info("Device status changed", "serial", serial, "status", status)
-						go ds.notifyDeviceStateChanged(serial, devState)
+						go ds.notifyDeviceStateChanged(serial, status)
 					}
 				},
 			)
@@ -256,6 +364,7 @@ func (ds *DeviceService) tokenCleanupLoop() {
 			for _, serial := range expiredDevices {
 				slog.Warn("Session token expired", "serial", serial)
 				go ds.notifySessionTokenExpired(serial)
+				go ds.notifyDeviceSessionUpdated(serial, &DeviceSession{})
 			}
 		}
 	}
@@ -295,44 +404,126 @@ func (ds *DeviceService) Close() {
 	}
 }
 
-func (ds *DeviceService) RegisterDeviceStateChangedCallback(callback DeviceStateUpdatedCallback) {
+func (ds *DeviceService) RegisterDeviceStateChangedCallback(callback DeviceStateUpdatedCallback) func() {
+	id := ds.cbSeq.Add(1)
 	ds.cbMutex.Lock()
-	defer ds.cbMutex.Unlock()
-	ds.deviceStateChangedCallbacks = append(ds.deviceStateChangedCallbacks, callback)
+	ds.deviceStateChangedCallbacks = append(ds.deviceStateChangedCallbacks, stateCallbackEntry{id: id, fn: callback})
+	ds.cbMutex.Unlock()
+
+	return func() {
+		ds.cbMutex.Lock()
+		defer ds.cbMutex.Unlock()
+		for i, entry := range ds.deviceStateChangedCallbacks {
+			if entry.id == id {
+				ds.deviceStateChangedCallbacks = append(ds.deviceStateChangedCallbacks[:i], ds.deviceStateChangedCallbacks[i+1:]...)
+				break
+			}
+		}
+	}
 }
 
-func (ds *DeviceService) RegisterSessionTokenExpiredCallback(callback SessionTokenExpiredCallback) {
+func (ds *DeviceService) RegisterSessionTokenExpiredCallback(callback SessionTokenExpiredCallback) func() {
+	id := ds.cbSeq.Add(1)
 	ds.cbMutex.Lock()
-	defer ds.cbMutex.Unlock()
-	ds.tokenExpiredCallbacks = append(ds.tokenExpiredCallbacks, callback)
+	ds.tokenExpiredCallbacks = append(ds.tokenExpiredCallbacks, expiredCallbackEntry{id: id, fn: callback})
+	ds.cbMutex.Unlock()
+
+	return func() {
+		ds.cbMutex.Lock()
+		defer ds.cbMutex.Unlock()
+		for i, entry := range ds.tokenExpiredCallbacks {
+			if entry.id == id {
+				ds.tokenExpiredCallbacks = append(ds.tokenExpiredCallbacks[:i], ds.tokenExpiredCallbacks[i+1:]...)
+				break
+			}
+		}
+	}
 }
 
-func (ds *DeviceService) RegisterDeviceSessionUpdateCallback(callback DeviceSessionUpdatedCallback) {
+func (ds *DeviceService) RegisterSessionTokenRevokedCallback(callback SessionTokenRevokedCallback) func() {
+	id := ds.cbSeq.Add(1)
 	ds.cbMutex.Lock()
-	defer ds.cbMutex.Unlock()
-	ds.deviceSessionUpdateCallbacks = append(ds.deviceSessionUpdateCallbacks, callback)
+	ds.tokenRevokedCallbacks = append(ds.tokenRevokedCallbacks, revokedCallbackEntry{id: id, fn: callback})
+	ds.cbMutex.Unlock()
+
+	return func() {
+		ds.cbMutex.Lock()
+		defer ds.cbMutex.Unlock()
+		for i, entry := range ds.tokenRevokedCallbacks {
+			if entry.id == id {
+				ds.tokenRevokedCallbacks = append(ds.tokenRevokedCallbacks[:i], ds.tokenRevokedCallbacks[i+1:]...)
+				break
+			}
+		}
+	}
 }
 
-func (ds *DeviceService) notifyDeviceStateChanged(device string, state *DeviceState) {
+func (ds *DeviceService) RegisterDeviceSessionUpdateCallback(callback DeviceSessionUpdatedCallback) func() {
+	id := ds.cbSeq.Add(1)
+	ds.cbMutex.Lock()
+	ds.deviceSessionUpdateCallbacks = append(ds.deviceSessionUpdateCallbacks, sessionCallbackEntry{id: id, fn: callback})
+	ds.cbMutex.Unlock()
+
+	return func() {
+		ds.cbMutex.Lock()
+		defer ds.cbMutex.Unlock()
+		for i, entry := range ds.deviceSessionUpdateCallbacks {
+			if entry.id == id {
+				ds.deviceSessionUpdateCallbacks = append(ds.deviceSessionUpdateCallbacks[:i], ds.deviceSessionUpdateCallbacks[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+func (ds *DeviceService) notifyDeviceStateChanged(device string, status Status) {
 	ds.cbMutex.RLock()
-	defer ds.cbMutex.RUnlock()
-	for _, callback := range ds.deviceStateChangedCallbacks {
-		callback(device, state)
+	callbacks := make([]DeviceStateUpdatedCallback, len(ds.deviceStateChangedCallbacks))
+	for i, c := range ds.deviceStateChangedCallbacks {
+		callbacks[i] = c.fn
+	}
+	ds.cbMutex.RUnlock()
+
+	for _, callback := range callbacks {
+		callback(device, status)
 	}
 }
 
 func (ds *DeviceService) notifySessionTokenExpired(device string) {
 	ds.cbMutex.RLock()
-	defer ds.cbMutex.RUnlock()
-	for _, callback := range ds.tokenExpiredCallbacks {
+	callbacks := make([]SessionTokenExpiredCallback, len(ds.tokenExpiredCallbacks))
+	for i, c := range ds.tokenExpiredCallbacks {
+		callbacks[i] = c.fn
+	}
+	ds.cbMutex.RUnlock()
+
+	for _, callback := range callbacks {
+		callback(device)
+	}
+}
+
+func (ds *DeviceService) notifySessionTokenRevoked(device string) {
+	ds.cbMutex.RLock()
+	callbacks := make([]SessionTokenRevokedCallback, len(ds.tokenRevokedCallbacks))
+	for i, c := range ds.tokenRevokedCallbacks {
+		callbacks[i] = c.fn
+	}
+	ds.cbMutex.RUnlock()
+
+	for _, callback := range callbacks {
 		callback(device)
 	}
 }
 
 func (ds *DeviceService) notifyDeviceSessionUpdated(device string, session *DeviceSession) {
 	ds.cbMutex.RLock()
-	defer ds.cbMutex.RUnlock()
-	for _, callback := range ds.deviceSessionUpdateCallbacks {
+	callbacks := make([]DeviceSessionUpdatedCallback, len(ds.deviceSessionUpdateCallbacks))
+	for i, c := range ds.deviceSessionUpdateCallbacks {
+		callbacks[i] = c.fn
+	}
+	ds.cbMutex.RUnlock()
+
+	for _, callback := range callbacks {
 		callback(device, session)
 	}
 }
@@ -466,12 +657,35 @@ func (ds *DeviceService) GetManagedDevices() []*DeviceInfo {
 	return devices
 }
 
+func (ds *DeviceService) GetManagedDevicesWithStatus() []ManagedDeviceSnapshot {
+	ds.mu.RLock()
+	states := make([]*DeviceState, 0, len(ds.deviceStates))
+	for _, st := range ds.deviceStates {
+		states = append(states, st)
+	}
+	ds.mu.RUnlock()
+
+	snapshots := make([]ManagedDeviceSnapshot, 0, len(states))
+	for _, st := range states {
+		st.mu.RLock()
+		snapshots = append(snapshots, ManagedDeviceSnapshot{
+			DeviceInfo: *st.dev,
+			Status:     st.Status,
+		})
+		st.mu.RUnlock()
+	}
+	return snapshots
+}
+
 func (ds *DeviceService) GetActiveDeviceByToken(token string) (string, bool) {
 	ds.mu.RLock()
 	defer ds.mu.RUnlock()
 
 	for serial, session := range ds.deviceSessions {
 		if session.SessionToken == token {
+			if !session.TokenExpiry.IsZero() && time.Now().After(session.TokenExpiry) {
+				continue
+			}
 			if device, exists := ds.managedDevices[serial]; exists {
 				return device.SerialNumber, true
 			}
@@ -509,7 +723,7 @@ func (ds *DeviceService) RequestDeviceConnection(serial string) (io.ReadWriteClo
 		state.curConn = conn
 		state.Status = BusyStatus
 
-		go ds.notifyDeviceStateChanged(serial, state)
+		go ds.notifyDeviceStateChanged(serial, BusyStatus)
 
 		return conn, nil
 	case ConnectionTypeTCPIP:
@@ -526,7 +740,7 @@ func (ds *DeviceService) RequestDeviceConnection(serial string) (io.ReadWriteClo
 		state.curConn = conn
 		state.Status = BusyStatus
 
-		go ds.notifyDeviceStateChanged(serial, state)
+		go ds.notifyDeviceStateChanged(serial, BusyStatus)
 
 		return conn, nil
 	default:
@@ -553,7 +767,7 @@ func (ds *DeviceService) ReleaseDeviceConnection(serial string) error {
 		}
 		state.Status = OnlineStatus
 
-		go ds.notifyDeviceStateChanged(serial, state)
+		go ds.notifyDeviceStateChanged(serial, OnlineStatus)
 	}
 
 	return nil

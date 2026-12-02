@@ -9,6 +9,8 @@ import (
 type Config struct {
 	RelayBindHost string `json:"relayHost"`
 	RelayBindPort uint16 `json:"relayPort"`
+	AdvertiseHost string `json:"advertiseHost"`
+	WorkerName    string `json:"workerName"`
 	HubServerHost string `json:"hubHost"`
 	HubServerPort uint16 `json:"hubPort"`
 
@@ -37,6 +39,10 @@ func LoadConfig() (*Config, error) {
 		return nil, fmt.Errorf("failed to decode config file: %v", err)
 	}
 
+	if config.TCPIPPort == "" {
+		config.TCPIPPort = "5555"
+	}
+
 	return &config, nil
 }
 
@@ -59,11 +65,13 @@ func SaveConfig(config *Config) error {
 func DefaultConfig() *Config {
 	return &Config{
 		RelayBindHost:  "",
+		AdvertiseHost:  "",
+		WorkerName:     "",
 		HubServerHost:  "",
 		ConnectionMode: "usb",
 		TCPIPStartAddr: "",
 		TCPIPEndAddr:   "",
-		TCPIPPort:      "",
+		TCPIPPort:      "5555",
 		DeviceID:       "",
 	}
 }

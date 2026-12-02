@@ -19,6 +19,13 @@ const (
 	tokenHandshakeTimeout = 5 * time.Second
 )
 
+type TunnelEventCallback func(serial string, clientAddr string)
+
+type tunnelCallbackEntry struct {
+	id uint64
+	fn TunnelEventCallback
+}
+
 type activeTunnel struct {
 	clientConn net.Conn
 	devConn    io.ReadWriteCloser
@@ -30,6 +37,11 @@ type TunnelServer struct {
 
 	mu          sync.Mutex
 	activeConns map[string]*activeTunnel
+
+	cbSeq                 atomic.Uint64
+	cbMu                  sync.RWMutex
+	tunnelOpenedCallbacks []tunnelCallbackEntry
+	tunnelClosedCallbacks []tunnelCallbackEntry
 
 	listener net.Listener
 
@@ -54,7 +66,74 @@ func NewTunnelServer(deviceService *device.DeviceService) *TunnelServer {
 		ts.closeTunnel(serial)
 	})
 
+	deviceService.RegisterSessionTokenRevokedCallback(func(serial string) {
+		slog.Warn("Session token revoked, terminating tunnel", "serial", serial)
+		ts.closeTunnel(serial)
+	})
+
 	return ts
+}
+
+func (ts *TunnelServer) RegisterTunnelOpenedCallback(callback TunnelEventCallback) func() {
+	id := ts.cbSeq.Add(1)
+	ts.cbMu.Lock()
+	ts.tunnelOpenedCallbacks = append(ts.tunnelOpenedCallbacks, tunnelCallbackEntry{id: id, fn: callback})
+	ts.cbMu.Unlock()
+
+	return func() {
+		ts.cbMu.Lock()
+		defer ts.cbMu.Unlock()
+		for i, entry := range ts.tunnelOpenedCallbacks {
+			if entry.id == id {
+				ts.tunnelOpenedCallbacks = append(ts.tunnelOpenedCallbacks[:i], ts.tunnelOpenedCallbacks[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+func (ts *TunnelServer) RegisterTunnelClosedCallback(callback TunnelEventCallback) func() {
+	id := ts.cbSeq.Add(1)
+	ts.cbMu.Lock()
+	ts.tunnelClosedCallbacks = append(ts.tunnelClosedCallbacks, tunnelCallbackEntry{id: id, fn: callback})
+	ts.cbMu.Unlock()
+
+	return func() {
+		ts.cbMu.Lock()
+		defer ts.cbMu.Unlock()
+		for i, entry := range ts.tunnelClosedCallbacks {
+			if entry.id == id {
+				ts.tunnelClosedCallbacks = append(ts.tunnelClosedCallbacks[:i], ts.tunnelClosedCallbacks[i+1:]...)
+				break
+			}
+		}
+	}
+}
+
+func (ts *TunnelServer) notifyTunnelOpened(serial string, clientAddr string) {
+	ts.cbMu.RLock()
+	callbacks := make([]TunnelEventCallback, len(ts.tunnelOpenedCallbacks))
+	for i, c := range ts.tunnelOpenedCallbacks {
+		callbacks[i] = c.fn
+	}
+	ts.cbMu.RUnlock()
+
+	for _, cb := range callbacks {
+		cb(serial, clientAddr)
+	}
+}
+
+func (ts *TunnelServer) notifyTunnelClosed(serial string, clientAddr string) {
+	ts.cbMu.RLock()
+	callbacks := make([]TunnelEventCallback, len(ts.tunnelClosedCallbacks))
+	for i, c := range ts.tunnelClosedCallbacks {
+		callbacks[i] = c.fn
+	}
+	ts.cbMu.RUnlock()
+
+	for _, cb := range callbacks {
+		cb(serial, clientAddr)
+	}
 }
 
 func (ts *TunnelServer) Start(host string, port uint16) error {
@@ -127,24 +206,25 @@ func (ts *TunnelServer) handleConnection(conn net.Conn) {
 	defer ts.wg.Done()
 	defer conn.Close()
 
+	clientAddr := conn.RemoteAddr().String()
 	_ = conn.SetReadDeadline(time.Now().Add(tokenHandshakeTimeout))
 
 	reader := bufio.NewReader(conn)
 	tokenStr, err := reader.ReadString('\n')
 	if err != nil {
-		slog.Warn("Failed to read token handshake from client", "remote", conn.RemoteAddr(), "error", err)
+		slog.Warn("Failed to read token handshake from client", "remote", clientAddr, "error", err)
 		return
 	}
 
 	token := strings.TrimSpace(tokenStr)
 	if token == "" {
-		slog.Warn("Received empty token from client", "remote", conn.RemoteAddr())
+		slog.Warn("Received empty token from client", "remote", clientAddr)
 		return
 	}
 
 	serial, exists := ts.deviceService.GetActiveDeviceByToken(token)
 	if !exists {
-		slog.Warn("Unauthorized client: invalid or expired token", "token", token, "remote", conn.RemoteAddr())
+		slog.Warn("Unauthorized client: invalid or expired token", "remote", clientAddr)
 		_, _ = conn.Write([]byte("ERROR: unauthorized\n"))
 		return
 	}
@@ -176,7 +256,6 @@ func (ts *TunnelServer) handleConnection(conn net.Conn) {
 	}
 
 	ts.mu.Lock()
-
 	if oldTunnel, ok := ts.activeConns[serial]; ok {
 		oldTunnel.cancel()
 		_ = oldTunnel.clientConn.Close()
@@ -193,11 +272,13 @@ func (ts *TunnelServer) handleConnection(conn net.Conn) {
 		ts.mu.Unlock()
 	}()
 
-	slog.Info("Tunnel established", "serial", serial, "client", conn.RemoteAddr())
+	slog.Info("Tunnel established", "serial", serial, "client", clientAddr)
+	go ts.notifyTunnelOpened(serial, clientAddr)
 
 	ts.bridge(tunnelCtx, conn, devConn)
 
-	slog.Info("Tunnel closed", "serial", serial)
+	slog.Info("Tunnel closed", "serial", serial, "client", clientAddr)
+	go ts.notifyTunnelClosed(serial, clientAddr)
 }
 
 func (ts *TunnelServer) bridge(ctx context.Context, client net.Conn, dev io.ReadWriteCloser) {
