@@ -12,10 +12,10 @@ export interface DeviceInfo {
 export type DeviceStatus = "online" | "offline" | "busy";
 
 export interface DeviceState {
-    serialNumber: string
-    status:  DeviceStatus;
-    sessionToken: string;
-    tokenExpiry: string;
+  serialNumber: string;
+  status: DeviceStatus;
+  sessionToken: string;
+  tokenExpiry: string;
 }
 
 export type ScanMode = "usb" | "tcpip";
@@ -25,6 +25,8 @@ export interface WorkerConfig {
   hubPort: number;
   relayHost: string;
   relayPort: number;
+  advertiseHost: string;
+  workerName: string;
   connectionMode: ScanMode;
   tcpipStartAddress: string;
   tcpipEndAddress: string;
@@ -32,4 +34,10 @@ export interface WorkerConfig {
   deviceId: string;
 }
 
-export type AgentStatus = "idle" | "connecting" | "connected" | "disconnected";
+export type AgentStatus =
+  | "idle"
+  | "connecting"
+  | "pending"
+  | "connected"
+  | "rejected"
+  | "disconnected";

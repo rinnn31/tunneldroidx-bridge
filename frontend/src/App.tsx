@@ -13,6 +13,8 @@ const DEFAULT_CONFIG: WorkerConfig = {
     hubPort: 0,
     relayHost: "",
     relayPort: 0,
+    advertiseHost: "",
+    workerName: "",
     connectionMode: "usb",
     tcpipStartAddress: "",
     tcpipEndAddress: "",
@@ -47,45 +49,89 @@ export default function App() {
         const offAgent = onAgentStatus((status) => {
             setAgentStatus(status);
             if (status === "connected") {
-                toast.current?.show({ severity: "success", summary: "Đã kết nối", detail: "Worker đã kết nối tới Hub." });
+                toast.current?.show({ severity: "success", summary: "Đã kết nối", detail: "Worker đã được duyệt và kết nối tới Hub." });
+            } else if (status === "pending") {
+                toast.current?.show({ severity: "warn", summary: "Chờ duyệt", detail: "Worker đang chờ Hub duyệt thủ công." });
+            } else if (status === "rejected") {
+                setDeviceStates([]);
+                toast.current?.show({ severity: "error", summary: "Bị từ chối", detail: "Hub đã từ chối kết nối từ Worker này." });
             } else if (status === "disconnected") {
                 toast.current?.show({ severity: "warn", summary: "Mất kết nối", detail: "Đang thử kết nối lại tới Hub..." });
+            } else if (status === "idle") {
+                setDeviceStates([]);
             }
         });
-        const offDevices = onDeviceStateChanged((state: DeviceState) => {
-            const states = [...deviceStates];
-            const index = states.findIndex((s) => s.serialNumber === state.serialNumber);
-            if (index >= 0) {
-                states[index] = state;
-            } else {
-                states.push(state);
-            }
-            setDeviceStates(states);
+
+        const offDevices = onDeviceStateChanged((incoming) => {
+            setDeviceStates((prev) => {
+                const next = [...prev];
+                const index = next.findIndex((s) => s.serialNumber === incoming.serialNumber);
+                if (index >= 0) {
+                    next[index] = {
+                        ...next[index],
+                        ...(incoming.status !== undefined ? { status: incoming.status } : {}),
+                        ...(incoming.sessionToken !== undefined ? { sessionToken: incoming.sessionToken } : {}),
+                        ...(incoming.tokenExpiry !== undefined ? { tokenExpiry: incoming.tokenExpiry } : {}),
+                    };
+                } else {
+                    next.push({
+                        serialNumber: incoming.serialNumber,
+                        status: incoming.status ?? "online",
+                        sessionToken: incoming.sessionToken ?? "",
+                        tokenExpiry: incoming.tokenExpiry ?? "",
+                    });
+                }
+                return next;
+            });
         });
+
         return () => {
             offAgent();
             offDevices();
         };
     }, []);
 
-    const isRunning = agentStatus === "connecting" || agentStatus === "connected" || agentStatus === "disconnected";
-    const startDisabled = agentStatus === "connecting" || selectedSerials.size === 0 || !config.deviceId || !config.relayHost || !config.relayPort || !config.hubHost || !config.hubPort;
+    const isRunning =
+        agentStatus === "connecting" ||
+        agentStatus === "pending" ||
+        agentStatus === "connected" ||
+        agentStatus === "disconnected";
+
+    const startDisabled =
+        agentStatus === "connecting" ||
+        agentStatus === "pending" ||
+        selectedSerials.size === 0 ||
+        !config.deviceId ||
+        !config.relayHost ||
+        !config.relayPort ||
+        !config.hubHost ||
+        !config.hubPort;
 
     const handleStart = async () => {
         const devices = scannedDevices.filter((d) => selectedSerials.has(d.serialNumber));
+        setDeviceStates(
+            devices.map((d) => ({
+                serialNumber: d.serialNumber,
+                status: "online",
+                sessionToken: "",
+                tokenExpiry: "",
+            }))
+        );
         const ret = await api.startWorker(config, devices);
         if (ret) {
             toast.current?.show({ severity: "success", summary: "Đã khởi động", detail: "Worker đã khởi động thành công." });
         } else {
-            toast.current?.show({ severity: "error", summary: "Lỗi", detail: "Không thể khởi động Worker"});
+            setDeviceStates([]);
+            toast.current?.show({ severity: "error", summary: "Lỗi", detail: "Không thể khởi động Worker" });
         }
     };
 
     const handleStop = async () => {
         await api.stopWorker();
+        setDeviceStates([]);
     };
 
-    const agentStatusStyles = {
+    const agentStatusStyles: Record<AgentStatus, { color: string; text: string }> = {
         idle: {
             color: "bg-slate-400",
             text: "Chưa chạy",
@@ -94,9 +140,17 @@ export default function App() {
             color: "bg-amber-500",
             text: "Đang kết nối...",
         },
+        pending: {
+            color: "bg-amber-500",
+            text: "Chờ Hub duyệt",
+        },
         connected: {
             color: "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]",
             text: "Đã kết nối Hub",
+        },
+        rejected: {
+            color: "bg-rose-600",
+            text: "Bị Hub từ chối",
         },
         disconnected: {
             color: "bg-rose-500",
@@ -139,7 +193,9 @@ export default function App() {
                 <div className="p-5 border-t border-slate-800/60 bg-slate-900/30">
                     <div className="mb-4 flex items-center gap-4 rounded-xl bg-slate-950/80 p-3.5 border border-slate-800 shadow-inner">
                         <div className="relative flex h-3.5 w-3.5">
-                            {isRunning && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>}
+                            {(agentStatus === "connected" || agentStatus === "pending") && (
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                            )}
                             <span className={`relative inline-flex rounded-full h-3.5 w-3.5 ${agentStatusStyles[agentStatus].color}`}></span>
                         </div>
                         <div className="flex flex-col">

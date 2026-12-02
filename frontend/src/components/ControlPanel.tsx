@@ -36,21 +36,17 @@ function debounce<T extends (...args: any[]) => void>(callback: T, delay: number
     return debounced;
 }
 
-function splitAddr(addr: string): [string, string] {
-    const idx = addr.lastIndexOf(":");
-    if (idx === -1) return [addr, ""];
-    return [addr.slice(0, idx), addr.slice(idx + 1)];
-}
-
 export default function ControlPanel({
     config, setConfig, isRunning,
-    scannedDevices, setScannedDevices,
+    setScannedDevices,
     setSelectedSerials, toast,
 }: Props) {
     const [hubHost, setHubHost] = useState("");
     const [hubPort, setHubPort] = useState("");
     const [relayHost, setRelayHost] = useState("");
     const [relayPort, setRelayPort] = useState("");
+    const [advertiseHost, setAdvertiseHost] = useState("");
+    const [workerName, setWorkerName] = useState("");
     const [scanMode, setScanMode] = useState<ScanMode>("usb");
     const [tcpStart, setTcpStart] = useState("");
     const [tcpEnd, setTcpEnd] = useState("");
@@ -58,22 +54,21 @@ export default function ControlPanel({
     const [scanning, setScanning] = useState(false);
     const [deviceId, setDeviceId] = useState("");
 
-    const initialized = useRef(false);
+    const syncingFromProp = useRef(false);
 
     useEffect(() => {
-        if (initialized.current) return;
-
-        setHubHost(config.hubHost);
-        setHubPort(config.hubPort.toString());
-        setRelayHost(config.relayHost);
-        setRelayPort(config.relayPort.toString());
+        syncingFromProp.current = true;
+        setHubHost(config.hubHost || "");
+        setHubPort(config.hubPort ? config.hubPort.toString() : "");
+        setRelayHost(config.relayHost || "");
+        setRelayPort(config.relayPort ? config.relayPort.toString() : "");
+        setAdvertiseHost(config.advertiseHost || "");
+        setWorkerName(config.workerName || "");
         setScanMode(config.connectionMode || "usb");
-        setTcpStart(config.tcpipStartAddress);
-        setTcpEnd(config.tcpipEndAddress);
+        setTcpStart(config.tcpipStartAddress || "");
+        setTcpEnd(config.tcpipEndAddress || "");
         setTcpPort(config.tcpipPort || "5555");
         setDeviceId(config.deviceId || "");
-
-        initialized.current = true;
     }, [config]);
 
     const debouncedSave = useMemo(
@@ -87,20 +82,25 @@ export default function ControlPanel({
     );
 
     useEffect(() => {
-        if (!initialized.current) return;
+        if (syncingFromProp.current) {
+            syncingFromProp.current = false;
+            return;
+        }
         debouncedSave({
-            hubHost: hubHost,
+            hubHost,
             hubPort: parseInt(hubPort) || 0,
-            relayHost: relayHost,
+            relayHost,
             relayPort: parseInt(relayPort) || 0,
+            advertiseHost,
+            workerName,
             connectionMode: scanMode,
             tcpipStartAddress: tcpStart,
             tcpipEndAddress: tcpEnd,
             tcpipPort: tcpPort,
-            deviceId: deviceId,
+            deviceId,
         });
         return () => debouncedSave.cancel();
-    }, [hubHost, hubPort, relayHost, relayPort, scanMode, tcpStart, tcpEnd, tcpPort, deviceId, debouncedSave]);
+    }, [hubHost, hubPort, relayHost, relayPort, advertiseHost, workerName, scanMode, tcpStart, tcpEnd, tcpPort, deviceId, debouncedSave]);
 
     const handleScan = async () => {
         setScanning(true);
@@ -127,27 +127,33 @@ export default function ControlPanel({
                         <h2 className="text-base font-bold text-slate-800">Cấu hình</h2>
                     </div>
                 </div>
-    
+
                 <div className="flex flex-col gap-3 flex-1">
-                    <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
-                        DeviceID
-                        <InputText className="w-full p-inputtext-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)} placeholder="Nhập mã định danh thiết bị..." disabled={isRunning}/>
-                    </label>
-    
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
+                            Worker ID
+                            <InputText className="w-full p-inputtext-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)} placeholder="worker-01" disabled={isRunning} />
+                        </label>
+                        <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
+                            Tên hiển thị (tùy chọn)
+                            <InputText className="w-full p-inputtext-sm" value={workerName} onChange={(e) => setWorkerName(e.target.value)} placeholder="Mặc định theo Worker ID" disabled={isRunning} />
+                        </label>
+                    </div>
+
                     <div className="grid grid-cols-[1fr_100px] gap-4">
                         <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
                             Hub Address
-                            <InputText className="w-full p-inputtext-sm" value={hubHost} onChange={(e) => setHubHost(e.target.value)} placeholder="hub.example.com" disabled={isRunning}/>
+                            <InputText className="w-full p-inputtext-sm" value={hubHost} onChange={(e) => setHubHost(e.target.value)} placeholder="192.168.1.10" disabled={isRunning} />
                         </label>
                         <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
                             Port
                             <InputText className="w-full p-inputtext-sm" value={hubPort} onChange={(e) => setHubPort(e.target.value)} placeholder="8080" disabled={isRunning} />
                         </label>
                     </div>
-    
+
                     <div className="grid grid-cols-[1fr_100px] gap-4">
                         <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
-                            Relay Server
+                            Relay Bind Host
                             <InputText className="w-full p-inputtext-sm" value={relayHost} onChange={(e) => setRelayHost(e.target.value)} placeholder="0.0.0.0" disabled={isRunning} />
                         </label>
                         <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
@@ -155,9 +161,14 @@ export default function ControlPanel({
                             <InputText className="w-full p-inputtext-sm" value={relayPort} onChange={(e) => setRelayPort(e.target.value)} placeholder="7000" disabled={isRunning} />
                         </label>
                     </div>
+
+                    <label className="flex flex-col gap-2 text-sm font-semibold text-slate-700">
+                        Advertise Host (tùy chọn)
+                        <InputText className="w-full p-inputtext-sm" value={advertiseHost} onChange={(e) => setAdvertiseHost(e.target.value)} placeholder="Để trống để Hub tự lấy IP nguồn kết nối" disabled={isRunning} />
+                    </label>
                 </div>
             </section>
-    
+
             <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm flex flex-col justify-start">
                 <div className="mb-6 flex items-center gap-3">
                     <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50">
@@ -167,14 +178,14 @@ export default function ControlPanel({
                         <h2 className="text-base font-bold text-slate-800">Quét thiết bị</h2>
                     </div>
                 </div>
-    
+
                 <div className="flex flex-col gap-4">
                     <SelectButton
                         className="w-full"
-                        pt={{ 
+                        pt={{
                             root: { className: 'w-full flex' },
                             button: { className: 'flex-1' },
-                            label: { className: 'text-sm' } 
+                            label: { className: 'text-sm' }
                         }}
                         value={scanMode}
                         onChange={(e) => e.value && setScanMode(e.value)}
@@ -182,7 +193,7 @@ export default function ControlPanel({
                         disabled={isRunning}
                         allowEmpty={false}
                     />
-    
+
                     {scanMode === "tcpip" && (
                         <div className="flex flex-col gap-4">
                             <div className="grid grid-cols-2 gap-4">
@@ -201,7 +212,7 @@ export default function ControlPanel({
                             </label>
                         </div>
                     )}
-    
+
                     <Button
                         className="w-full mt-2"
                         pt={{

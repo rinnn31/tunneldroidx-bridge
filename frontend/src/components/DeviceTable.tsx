@@ -29,21 +29,17 @@ interface Props {
 interface Row {
     serial: string;
     model: string;
+    name: string;
     androidVersion: string;
     connectionType: string;
     address: string;
     status?: DeviceStatus;
     token?: string;
-    expiry?: number;
-}
-
-function formatExpiry(unixSeconds?: number): string {
-    if (!unixSeconds) return "—";
-    const d = new Date(unixSeconds * 1000);
-    return d.toLocaleString("vi-VN", { hour12: false });
+    expiry?: string;
 }
 
 export default function DeviceTable({
+    agentStatus,
     isRunning,
     scannedDevices,
     deviceStates,
@@ -69,7 +65,7 @@ export default function DeviceTable({
                     address: device?.connectionAddress ?? "Không rõ",
                     status: s.status,
                     token: s.sessionToken,
-                    expiry: Number(s.tokenExpiry),
+                    expiry: s.tokenExpiry,
                 };
             });
         }
@@ -87,7 +83,7 @@ export default function DeviceTable({
                 address: d.connectionAddress,
                 status: status?.status,
                 token: status?.sessionToken,
-                expiry: Number(status?.tokenExpiry),
+                expiry: status?.tokenExpiry,
             };
         });
     }, [isRunning, scannedDevices, deviceStates]);
@@ -107,22 +103,28 @@ export default function DeviceTable({
         );
     };
 
+    const targetTunnelSerials = highlightedRows.length > 0
+        ? highlightedRows.map((r) => r.serial)
+        : Array.from(selectedSerials);
+
     const menuItems = [
         {
             label: "Chọn tất cả",
             icon: "pi pi-check-square",
+            disabled: isRunning,
             command: () => toggleAll(true),
         },
         {
             label: "Bỏ chọn tất cả",
             icon: "pi pi-stop",
+            disabled: isRunning,
             command: () => toggleAll(false),
         },
         { separator: true },
         {
             label: "Chọn dòng bôi đen",
             icon: "pi pi-check",
-            disabled: highlightedRows.length === 0,
+            disabled: isRunning || highlightedRows.length === 0,
             command: () => {
                 setSelectedSerials((prev) => {
                     const next = new Set(prev);
@@ -134,7 +136,7 @@ export default function DeviceTable({
         {
             label: "Bỏ chọn dòng bôi đen",
             icon: "pi pi-times",
-            disabled: highlightedRows.length === 0,
+            disabled: isRunning || highlightedRows.length === 0,
             command: () => {
                 setSelectedSerials((prev) => {
                     const next = new Set(prev);
@@ -147,13 +149,13 @@ export default function DeviceTable({
         {
             label: "Sao chép Serial",
             icon: "pi pi-copy",
-            disabled: selectedSerials.size === 0,
+            disabled: targetTunnelSerials.length === 0,
             command: () => {
-                const serials = Array.from(selectedSerials).join(",");
+                const serials = targetTunnelSerials.join(",");
                 navigator.clipboard.writeText(serials);
                 toast.current?.show({
                     severity: "info",
-                    summary: `Đã sao chép ${selectedSerials.size} serial`,
+                    summary: `Đã sao chép ${targetTunnelSerials.length} serial`,
                     detail: serials.length > 30 ? serials.slice(0, 30) + "..." : serials,
                 });
             },
@@ -162,8 +164,25 @@ export default function DeviceTable({
         {
             label: "Ngắt kết nối Tunnel",
             icon: "pi pi-times-circle",
-            disabled: !isRunning || selectedSerials.size === 0,
-            command: () => {
+            disabled: !isRunning || targetTunnelSerials.length === 0,
+            command: async () => {
+                const results = await Promise.allSettled(
+                    targetTunnelSerials.map((serial) => api.forceDisconnectTunnel(serial))
+                );
+                const failed = results.filter((r) => r.status === "rejected").length;
+                if (failed === 0) {
+                    toast.current?.show({
+                        severity: "success",
+                        summary: "Đã ngắt kết nối",
+                        detail: `Đã đóng tunnel của ${targetTunnelSerials.length} thiết bị.`,
+                    });
+                } else {
+                    toast.current?.show({
+                        severity: "warn",
+                        summary: "Hoàn tất một phần",
+                        detail: `Thất bại ${failed}/${targetTunnelSerials.length} thiết bị.`,
+                    });
+                }
             },
         },
     ];
@@ -189,7 +208,7 @@ export default function DeviceTable({
                         {selectedSerials.size} / {rows.length} đã chọn
                     </span>
                     <span className="rounded-full bg-blue-100/50 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-blue-700">
-                        {isRunning ? `Đang chạy` : `Chế độ chờ`}
+                        {agentStatus === "pending" ? "Chờ duyệt" : isRunning ? "Đang chạy" : "Chế độ chờ"}
                     </span>
                 </div>
             </div>
@@ -289,9 +308,9 @@ export default function DeviceTable({
                             field="sessionToken"
                             header="Session Token"
                             body={(row: Row) =>
-                                row.token != undefined  ? (
+                                row.token ? (
                                     <span className="rounded-md bg-blue-50 px-2.5 py-1.5 font-mono text-[11px] font-bold text-blue-700 tracking-wider">
-                                        {row.token}…
+                                        {row.token}
                                     </span>
                                 ) : (
                                     <span className="text-sm text-slate-300">—</span>
@@ -305,7 +324,7 @@ export default function DeviceTable({
                             header="Thời gian hết hạn"
                             body={(row: Row) => (
                                 <span className="text-xs font-medium text-slate-500">
-                                    {formatExpiry(row.expiry)}
+                                    {row.expiry || "—"}
                                 </span>
                             )}
                         />

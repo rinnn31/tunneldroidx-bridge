@@ -39,7 +39,7 @@ export const api = {
 };
 
 export function onDeviceStateChanged(cb: (state: DeviceState) => void): () => void {
-    return EventsOn("devices:state_changed", cb);
+    return EventsOn("device:state_changed", cb);
 }
 
 export function onAgentStatus(cb: (status: AgentStatus) => void): () => void {

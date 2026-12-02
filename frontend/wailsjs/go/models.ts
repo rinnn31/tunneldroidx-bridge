@@ -3,6 +3,8 @@ export namespace config {
 	export class Config {
 	    relayHost: string;
 	    relayPort: number;
+	    advertiseHost: string;
+	    workerName: string;
 	    hubHost: string;
 	    hubPort: number;
 	    connectionMode: string;
@@ -19,6 +21,8 @@ export namespace config {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.relayHost = source["relayHost"];
 	        this.relayPort = source["relayPort"];
+	        this.advertiseHost = source["advertiseHost"];
+	        this.workerName = source["workerName"];
 	        this.hubHost = source["hubHost"];
 	        this.hubPort = source["hubPort"];
 	        this.connectionMode = source["connectionMode"];
