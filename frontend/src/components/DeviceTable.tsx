@@ -33,6 +33,7 @@ interface Row {
     androidVersion: string;
     connectionType: string;
     address: string;
+    checked: boolean;
     status?: DeviceStatus;
     token?: string;
     expiry?: string;
@@ -63,6 +64,7 @@ export default function DeviceTable({
                     androidVersion: device?.androidVersion ?? "Không rõ",
                     connectionType: device?.connectionType ?? "Không rõ",
                     address: device?.connectionAddress ?? "Không rõ",
+                    checked: selectedSerials.has(s.serialNumber),
                     status: s.status,
                     token: s.sessionToken,
                     expiry: s.tokenExpiry,
@@ -81,12 +83,13 @@ export default function DeviceTable({
                 androidVersion: d.androidVersion,
                 connectionType: d.connectionType,
                 address: d.connectionAddress,
+                checked: selectedSerials.has(d.serialNumber),
                 status: status?.status,
                 token: status?.sessionToken,
                 expiry: status?.tokenExpiry,
             };
         });
-    }, [isRunning, scannedDevices, deviceStates]);
+    }, [isRunning, scannedDevices, deviceStates, selectedSerials]);
 
     const toggleSerial = (serial: string, checked: boolean) => {
         setSelectedSerials((prev) => {
@@ -189,9 +192,8 @@ export default function DeviceTable({
 
     const checkboxHeader = (
         <Checkbox
-            checked={
-                rows.length > 0 && rows.every((r) => selectedSerials.has(r.serial))
-            }
+            inputId="select-all-devices"
+            checked={rows.length > 0 && rows.every((r) => r.checked)}
             onChange={(e) => toggleAll(!!e.checked)}
             disabled={isRunning}
         />
@@ -235,11 +237,16 @@ export default function DeviceTable({
                     dataKey="serial"
                     scrollable
                     scrollHeight="flex"
+                    resizableColumns
+                    columnResizeMode="expand"
                     selectionMode="multiple"
                     dragSelection
                     metaKeySelection={true}
                     selection={highlightedRows}
                     onSelectionChange={(e) => setHighlightedRows(e.value as Row[])}
+                    pt={{
+                        bodyRow: { className: "whitespace-nowrap" },
+                    }}
                     emptyMessage={
                         <div className="flex flex-col items-center justify-center gap-4 py-20 text-slate-400">
                             <div className="flex h-20 w-20 items-center justify-center rounded-full bg-slate-50 border border-slate-100 shadow-sm">
@@ -255,11 +262,19 @@ export default function DeviceTable({
                     }}
                 >
                     <Column
+                        resizeable={false}
+                        style={{ width: "3rem", minWidth: "3rem" }}
                         header={checkboxHeader}
                         body={(row: Row) => (
-                            <div onClick={(e) => e.stopPropagation()}>
+                            <div
+                                className="inline-flex items-center"
+                                onClick={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
+                            >
                                 <Checkbox
-                                    checked={selectedSerials.has(row.serial)}
+                                    inputId={`select-device-${row.serial}`}
+                                    checked={row.checked}
                                     onChange={(e) => toggleSerial(row.serial, !!e.checked)}
                                     disabled={isRunning}
                                 />
@@ -292,13 +307,13 @@ export default function DeviceTable({
                             header="Trạng thái"
                             body={(row: Row) =>
                                 row.status === undefined ? (
-                                    <Tag value="Chưa rõ" severity="warning" rounded/>
+                                    <Tag value="Chưa rõ" severity="warning" rounded />
                                 ) : row.status === "online" ? (
-                                    <Tag value="Online" severity="success" rounded/>
+                                    <Tag value="Online" severity="success" rounded />
                                 ) : row.status === "offline" ? (
-                                    <Tag value="Offline" severity="danger" rounded/>
+                                    <Tag value="Offline" severity="danger" rounded />
                                 ) : (
-                                    <Tag value="Đang được dùng" severity="info" rounded/>
+                                    <Tag value="Đang được dùng" severity="info" rounded />
                                 )
                             }
                         />
@@ -322,6 +337,7 @@ export default function DeviceTable({
                         <Column
                             field="tokenExpiry"
                             header="Thời gian hết hạn"
+                            style={{ minWidth: "13rem" }}
                             body={(row: Row) => (
                                 <span className="text-xs font-medium text-slate-500">
                                     {row.expiry || "—"}
