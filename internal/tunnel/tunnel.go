@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"log/slog"
@@ -136,19 +137,24 @@ func (ts *TunnelServer) notifyTunnelClosed(serial string, clientAddr string) {
 	}
 }
 
-func (ts *TunnelServer) Start(host string, port uint16) error {
+func (ts *TunnelServer) Start(host string, port uint16, tlsConfig *tls.Config) error {
 	if !ts.running.CompareAndSwap(false, true) {
 		return fmt.Errorf("tunnel server is already running")
 	}
 
-	listener, err := net.Listen("tcp", fmt.Sprintf("%s:%d", host, port))
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprint(port)))
 	if err != nil {
 		ts.running.Store(false)
 		return fmt.Errorf("failed to start tunnel server: %w", err)
 	}
 
+	if tlsConfig != nil {
+		listener = tls.NewListener(listener, tlsConfig)
+	}
+	// Stop cancels the previous context; each new listener needs a fresh one.
+	ts.ctx, ts.cancel = context.WithCancel(context.Background())
 	ts.listener = listener
-	slog.Info("Tunnel server started", "address", listener.Addr().String())
+	slog.Info("Tunnel server started", "address", listener.Addr().String(), "tls", tlsConfig != nil)
 
 	ts.wg.Add(1)
 	go func() {
@@ -207,6 +213,15 @@ func (ts *TunnelServer) handleConnection(conn net.Conn) {
 	defer conn.Close()
 
 	clientAddr := conn.RemoteAddr().String()
+	if tlsConn, ok := conn.(*tls.Conn); ok {
+		ctx, cancel := context.WithTimeout(ts.ctx, tokenHandshakeTimeout)
+		err := tlsConn.HandshakeContext(ctx)
+		cancel()
+		if err != nil {
+			slog.Warn("TLS handshake failed", "remote", clientAddr, "error", err)
+			return
+		}
+	}
 	_ = conn.SetReadDeadline(time.Now().Add(tokenHandshakeTimeout))
 
 	reader := bufio.NewReader(conn)

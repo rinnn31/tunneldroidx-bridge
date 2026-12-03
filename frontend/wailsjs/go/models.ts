@@ -3,6 +3,9 @@ export namespace config {
 	export class Config {
 	    relayHost: string;
 	    relayPort: number;
+	    tunnelTls: boolean;
+	    tunnelCertFile: string;
+	    tunnelKeyFile: string;
 	    advertiseHost: string;
 	    workerName: string;
 	    hubHost: string;
@@ -21,6 +24,9 @@ export namespace config {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.relayHost = source["relayHost"];
 	        this.relayPort = source["relayPort"];
+	        this.tunnelTls = source["tunnelTls"];
+	        this.tunnelCertFile = source["tunnelCertFile"];
+	        this.tunnelKeyFile = source["tunnelKeyFile"];
 	        this.advertiseHost = source["advertiseHost"];
 	        this.workerName = source["workerName"];
 	        this.hubHost = source["hubHost"];

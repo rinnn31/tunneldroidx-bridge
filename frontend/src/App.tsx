@@ -13,6 +13,9 @@ const DEFAULT_CONFIG: WorkerConfig = {
     hubPort: 0,
     relayHost: "",
     relayPort: 0,
+    tunnelTls: false,
+    tunnelCertFile: "",
+    tunnelKeyFile: "",
     advertiseHost: "",
     workerName: "",
     connectionMode: "usb",
@@ -105,7 +108,8 @@ export default function App() {
         !config.relayHost ||
         !config.relayPort ||
         !config.hubHost ||
-        !config.hubPort;
+        !config.hubPort ||
+        (config.tunnelTls && (!config.tunnelCertFile.trim() || !config.tunnelKeyFile.trim()));
 
     const handleStart = async () => {
         const devices = scannedDevices.filter((d) => selectedSerials.has(d.serialNumber));
@@ -173,7 +177,6 @@ export default function App() {
                 </div>
 
                 <div className="flex-1 overflow-y-auto py-8 px-4 flex flex-col gap-2">
-                    <div className="text-[11px] font-bold uppercase tracking-widest text-slate-500 mb-3 px-3">Bảng điều khiển</div>
 
                     <button
                         onClick={() => setActiveTab("devices")}

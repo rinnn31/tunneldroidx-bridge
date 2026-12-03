@@ -17,6 +17,19 @@ body {
   font-family: "Inter", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
 }
 
+/* Keep TLS controls on the same PrimeReact theme as the surrounding form. */
+.tls-panel-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms ease;
+}
+.tls-panel-collapse[data-expanded="true"] {
+  grid-template-rows: 1fr;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tls-panel-collapse { transition: none; }
+}
+
 /* Thin, unobtrusive scrollbars that fit the light Zinc/Slate palette */
 ::-webkit-scrollbar {
   width: 8px;

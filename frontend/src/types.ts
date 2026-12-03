@@ -25,6 +25,9 @@ export interface WorkerConfig {
   hubPort: number;
   relayHost: string;
   relayPort: number;
+  tunnelTls: boolean;
+  tunnelCertFile: string;
+  tunnelKeyFile: string;
   advertiseHost: string;
   workerName: string;
   connectionMode: ScanMode;

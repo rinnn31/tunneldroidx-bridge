@@ -30,6 +30,7 @@ type AgentConfig struct {
 	WorkerName    string
 	AdvertiseHost string
 	RelayPort     uint16
+	RelayTLS      bool
 }
 
 type Agent struct {
@@ -198,6 +199,7 @@ func (a *Agent) performHandshake(conn *websocket.Conn) error {
 		Name:          name,
 		AdvertiseHost: a.cfg.AdvertiseHost,
 		RelayPort:     a.cfg.RelayPort,
+		RelayTLS:      a.cfg.RelayTLS,
 		Version:       workerVersion,
 		Timestamp:     time.Now().Unix(),
 	})

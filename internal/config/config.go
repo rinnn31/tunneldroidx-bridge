@@ -7,12 +7,15 @@ import (
 )
 
 type Config struct {
-	RelayBindHost string `json:"relayHost"`
-	RelayBindPort uint16 `json:"relayPort"`
-	AdvertiseHost string `json:"advertiseHost"`
-	WorkerName    string `json:"workerName"`
-	HubServerHost string `json:"hubHost"`
-	HubServerPort uint16 `json:"hubPort"`
+	RelayBindHost  string `json:"relayHost"`
+	RelayBindPort  uint16 `json:"relayPort"`
+	TunnelTLS      bool   `json:"tunnelTls"`
+	TunnelCertFile string `json:"tunnelCertFile"`
+	TunnelKeyFile  string `json:"tunnelKeyFile"`
+	AdvertiseHost  string `json:"advertiseHost"`
+	WorkerName     string `json:"workerName"`
+	HubServerHost  string `json:"hubHost"`
+	HubServerPort  uint16 `json:"hubPort"`
 
 	ConnectionMode string `json:"connectionMode"`
 	TCPIPStartAddr string `json:"tcpipStartAddress"`

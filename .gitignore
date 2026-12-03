@@ -3,3 +3,4 @@ node_modules
 frontend/dist
 .vscode
 logs
+graphify-out

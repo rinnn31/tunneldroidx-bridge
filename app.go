@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,6 +135,37 @@ func (a *App) SaveConfig(cfg config.Config) bool {
 	return true
 }
 
+// SelectTLSFile opens a native picker and returns a path, not file contents.
+// Canceling the dialog returns an empty string and leaves the UI unchanged.
+func (a *App) SelectTLSFile(kind string, currentPath string) (string, error) {
+	options := runtime.OpenDialogOptions{}
+	switch kind {
+	case "certificate":
+		options.Title = "Chọn certificate cho tunnel"
+		options.Filters = []runtime.FileFilter{
+			{DisplayName: "Certificate (*.pem, *.crt, *.cer)", Pattern: "*.pem;*.crt;*.cer"},
+			{DisplayName: "All files (*.*)", Pattern: "*.*"},
+		}
+	case "privateKey":
+		options.Title = "Chọn private key cho tunnel"
+		options.Filters = []runtime.FileFilter{
+			{DisplayName: "Private key (*.pem, *.key)", Pattern: "*.pem;*.key"},
+			{DisplayName: "All files (*.*)", Pattern: "*.*"},
+		}
+	default:
+		return "", fmt.Errorf("unsupported TLS file type: %s", kind)
+	}
+	if currentPath != "" {
+		if absolutePath, err := filepath.Abs(currentPath); err == nil {
+			dir := filepath.Dir(absolutePath)
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				options.DefaultDirectory = dir
+			}
+		}
+	}
+	return runtime.OpenFileDialog(a.ctx, options)
+}
+
 func (a *App) ScanUSB() []*device.DeviceInfo {
 	slog.Info("Scanning for USB devices...")
 	devices, err := a.deviceService.GetAvailableDevicesOnUSB()
@@ -174,6 +206,12 @@ func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInf
 		return false
 	}
 
+	tlsConfig, err := cfg.TunnelTLSConfig()
+	if err != nil {
+		slog.Error("Invalid tunnel TLS configuration", "error", err)
+		return false
+	}
+
 	a.mu.Lock()
 	a.cfg = &cfg
 	a.mu.Unlock()
@@ -188,7 +226,7 @@ func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInf
 		return false
 	}
 
-	if err := a.tunnelServer.Start(cfg.RelayBindHost, cfg.RelayBindPort); err != nil {
+	if err := a.tunnelServer.Start(cfg.RelayBindHost, cfg.RelayBindPort, tlsConfig); err != nil {
 		a.deviceService.Stop()
 		a.setAgentStatus(AgentStatusIdle)
 		slog.Error("Failed to start tunnel server", "error", err)
@@ -208,6 +246,7 @@ func (a *App) StartWorker(cfg config.Config, selectedDevices []*device.DeviceInf
 		WorkerName:    cfg.WorkerName,
 		AdvertiseHost: cfg.AdvertiseHost,
 		RelayPort:     cfg.RelayBindPort,
+		RelayTLS:      cfg.TunnelTLS,
 	})
 	a.agent.OnStatusChanged(func(newStatus string) {
 		a.setAgentStatus(newStatus)

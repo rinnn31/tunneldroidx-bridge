@@ -12,6 +12,7 @@ export const api = {
         }))
     },
     saveConfig: (cfg: WorkerConfig): Promise<boolean> => WailsApp.SaveConfig(cfg),
+    selectTlsFile: (kind: "certificate" | "privateKey", currentPath: string): Promise<string> => WailsApp.SelectTLSFile(kind, currentPath),
 
     scanUsb: (): Promise<DeviceInfo[]> => {
         return WailsApp.ScanUSB().then(devices => {

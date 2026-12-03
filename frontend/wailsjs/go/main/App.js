@@ -26,6 +26,10 @@ export function ScanUSB() {
   return window['go']['main']['App']['ScanUSB']();
 }
 
+export function SelectTLSFile(arg1, arg2) {
+  return window['go']['main']['App']['SelectTLSFile'](arg1, arg2);
+}
+
 export function StartWorker(arg1, arg2) {
   return window['go']['main']['App']['StartWorker'](arg1, arg2);
 }

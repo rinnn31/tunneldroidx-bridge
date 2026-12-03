@@ -15,6 +15,8 @@ export function ScanTCP(arg1:string,arg2:string,arg3:string):Promise<Array<devic
 
 export function ScanUSB():Promise<Array<device.DeviceInfo>>;
 
+export function SelectTLSFile(arg1:string,arg2:string):Promise<string>;
+
 export function StartWorker(arg1:config.Config,arg2:Array<device.DeviceInfo>):Promise<boolean>;
 
 export function StopWorker():Promise<void>;

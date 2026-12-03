@@ -64,6 +64,7 @@ type HelloPayload struct {
 	Name          string `json:"name"`
 	AdvertiseHost string `json:"advertise_host"`
 	RelayPort     uint16 `json:"relay_port"`
+	RelayTLS      bool   `json:"relay_tls,omitempty"`
 	Version       string `json:"version"`
 	Timestamp     int64  `json:"timestamp"`
 }
