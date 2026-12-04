@@ -8,6 +8,8 @@ import ControlPanel from "./components/ControlPanel";
 import DeviceTable from "./components/DeviceTable";
 import LogsPanel from "./components/LogsPanel";
 
+import appIcon from "./assets/images/app-icon.svg";
+
 const DEFAULT_CONFIG: WorkerConfig = {
     hubHost: "",
     hubPort: 0,
@@ -170,10 +172,10 @@ export default function App() {
 
             <aside className="w-70 shrink-0 bg-[#0B1121] text-slate-400 flex flex-col z-20 shadow-2xl">
                 <div className="h-18 flex items-center px-6 border-b border-slate-800/60">
-                    <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-blue-600 shadow-lg shadow-blue-600/20 text-white mr-3">
-                        <i className="pi pi-box text-base"></i>
-                    </div>
-                    <span className="text-white font-extrabold text-lg tracking-wide">TunnelDroidX</span>
+                    <img src={appIcon} alt="" className="h-10 w-10" />
+                    <span>
+                        <span className="block text-base font-semibold tracking-wide text-white ml-2">TunnelDroidX</span>
+                    </span>
                 </div>
 
                 <div className="flex-1 overflow-y-auto py-8 px-4 flex flex-col gap-2">
